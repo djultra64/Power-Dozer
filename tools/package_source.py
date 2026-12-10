@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage deterministic Power Dozer v0.84 sources; never certify licensing."""
+"""Stage deterministic Power Dozer v0.85 sources; never certify licensing."""
 import argparse
 import gzip
 import hashlib
@@ -11,14 +11,17 @@ import tarfile
 
 ROOT=Path(__file__).resolve().parents[1]
 PRODUCT='Power Dozer'
-VERSION='0.84'
-PACKAGE_ROOT='power-dozer-v0.84-source'
+VERSION='0.85'
+PACKAGE_ROOT=f'power-dozer-v{VERSION}-source'
 SUFFIXES={'.h','.hpp','.hh','.c','.cpp','.cc','.cxx','.s','.asm','.hlsl','.hlsli','.glsl','.vert','.frag','.comp','.py','.sh','.bat','.ps1','.toml','.json','.txt','.md','.yml','.yaml','.natvis','.rc','.manifest','.def','.inc','.map','.csv','.xml','.html','.rst','.fbs','.mk','.cfg','.sln','.vcxproj','.props','.filters','.in','.cmake'}
 NAMES={'LICENSE','COPYING','COPYRIGHT','NOTICE','Makefile','meson.build','.gitignore','.gitmodules','.gitattributes'}
 SUFFIXES.update({'.inl','.ipp','.tpp'})
 HOST_DIRS={'cmake','shaders','include','src','tools','tests','config','licenses','docs'}
 HOST_FILES={'LICENSE','NOTICE','CREDITS.md','CHANGELOG.md','CMakeLists.txt','README.md','.gitignore','Run Blast Corps.sh','Run Blast Corps Beta.sh','Run Power Dozer.sh','Run Power Dozer Beta.sh'}
-SOURCE_FIXTURES={'tests/fixtures/legacy-completed.hex'}
+SOURCE_EXCEPTIONS={'tests/fixtures/legacy-completed.hex','tools/windows-installer.nsi'}
+INSTALLER_ICON='assets/branding/power-dozer-official-icon.png'
+INSTALLER_ICON_SHA256='1db964a9e2bdd0907074a989df209462df894e9d6f390aaedfc8937584fe1c04'
+HOST_FILES.add(INSTALLER_ICON)
 ROM_MAGIC={bytes.fromhex(s) for s in ('80371240','37804012','40123780')}
 
 def digest(data):return hashlib.sha256(data).hexdigest()
@@ -27,7 +30,7 @@ def source_path(name):
     p=PurePosixPath(name)
     if p.is_absolute() or not p.parts or '..' in p.parts or str(p)!=name or '\\' in name or ':' in name or any(part in {'.local','.git','__pycache__','node_modules','.venv'} for part in p.parts):
         raise ValueError('Unsafe source path: '+name)
-    if name not in SOURCE_FIXTURES and p.suffix.lower() not in SUFFIXES and p.name not in NAMES and not p.name.lower().startswith(('license','copying','copyright','notice','thirdpartynotice')):
+    if name not in SOURCE_EXCEPTIONS and name!=INSTALLER_ICON and p.suffix.lower() not in SUFFIXES and p.name not in NAMES and not p.name.lower().startswith(('license','copying','copyright','notice','thirdpartynotice')):
         raise ValueError('Unsupported source path: '+name)
     return p
 
@@ -40,7 +43,9 @@ def inventory_files(root,names):
         data=path.read_bytes()
         if not data or len(data)>64*1024*1024:
             if data:raise ValueError('Source size limit: '+name)
-        if data[:4] in ROM_MAGIC or data.startswith((b'\x7fELF',b'MZ',b'PK\x03\x04')) or b'\0' in data:
+        if name==INSTALLER_ICON:
+            if digest(data)!=INSTALLER_ICON_SHA256:raise ValueError('Installer icon digest mismatch: '+name)
+        elif data[:4] in ROM_MAGIC or data.startswith((b'\x7fELF',b'MZ',b'PK\x03\x04')) or b'\0' in data:
             raise ValueError('Source contains binary or ROM data: '+name)
         inventory[name]={'bytes':len(data),'sha256':digest(data),'executable':bool(path.stat().st_mode&0o111)}
     return inventory

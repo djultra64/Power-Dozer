@@ -5,11 +5,13 @@
 #include <mutex>
 #include "prototype.h"
 namespace {
+const bool observe_render=std::getenv("BC_TRACE_RENDER")!=nullptr;
+const bool trace_selection=std::getenv("BC_TRACE_SELECTION")!=nullptr;
 BcRenderObserver observer;std::mutex mutex;
 uint64_t now(){return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();}
 }
-bool bc_render_observing(){static bool enabled=std::getenv("BC_TRACE_RENDER")!=nullptr;return enabled;}
-bool bc_render_selecting(){static bool enabled=std::getenv("BC_TRACE_SELECTION")!=nullptr;return enabled;}
+bool bc_render_observing(){return observe_render;}
+bool bc_render_selecting(){return trace_selection;}
 void bc_render_skipped(BcRenderSkip reason,uint32_t count){if(!bc_render_observing())return;auto ns=now();std::lock_guard lock(mutex);observer.skip(ns,reason,count);}
 void bc_render_selection(uint32_t vi_fb,uint32_t selected_fb,int selected_frames,int batch_count,int available,bool enabled,int modified_count,bool modified_match){
  if(!bc_render_selecting())return;

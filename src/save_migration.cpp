@@ -30,7 +30,7 @@ bool import_eeprom_player(PakImage& image,const SaveStore::Image& source){
  std::array<uint8_t,4> checksum{};
  for(unsigned block=0;block<8;block++)checksum[block%4]+=controller_crc(packet.data()+block*32);
  if(!std::equal(checksum.begin(),checksum.end(),source.begin()+252))throw std::runtime_error("Legacy EEPROM game checksum is invalid; restore a valid save before importing");
- if(!std::equal(blast_save_complete.begin(),blast_save_complete.end(),source.begin()+504))throw std::runtime_error("Legacy EEPROM completion marker is invalid; restore a valid save before importing");
+ if(!std::equal(blast_save_complete.begin(),blast_save_complete.end(),source.begin()+blast_eeprom_marker_offset))throw std::runtime_error("Legacy EEPROM completion marker is invalid; restore a valid save before importing");
  auto candidate=image;int index;
  if(candidate.allocate(blast_pak_key,3584,index)!=0||candidate.write(index,0,std::span(source.data(),256))!=0)throw std::runtime_error("Cannot import EEPROM player into Controller Pak");
  // EEPROM has one time per level and no building-state records. Reconstruct

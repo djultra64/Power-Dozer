@@ -1,5 +1,29 @@
 # Changelog
 
+## v0.85 — final release
+
+- Copy aligned PI DMA words with byte swaps and preserve partial transfers
+  and completion messages. Check EEPROM block bounds before calculating byte
+  offsets and read trace switches once at startup.
+- Preserve the last completed EEPROM save during multi-write saves, and
+  validate launch options before copying progress from a portable installation.
+- Keep Unicode paths intact when opening ROMs and processing Windows launch
+  arguments in new game builds.
+- Show the data folder when progress or control mappings fail to load from a
+  desktop launch. Audio capture creates a new WAV file, preserves existing files,
+  and reports write failures.
+- Add an offline Linux per-user installer for the rebuilt v0.85 game, with a
+  desktop applications entry, separate XDG data directory and removal that
+  preserves progress.
+- Add an offline Windows per-user NSIS setup with a Start menu shortcut and
+  Windows Apps uninstall entry. The initial v0.85 setup contains the published
+  v0.84 runtime and preserves the installation's data on uninstall.
+- Package a stripped Linux v0.85 executable with a portable runpath. Reuse the
+  libraries, dependency notices and controller database from the
+  digest-verified v0.84 release and record their provenance alongside the new
+  executable hash and runtime symbol requirements. Include installer source
+  and the official icon in the v0.85 source export.
+
 ## v0.84 — 2026-10-11 (candidate; Linux and source preparation)
 
 - Add Main before original file selection, with Start Game, PC Options and

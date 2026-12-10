@@ -4,7 +4,8 @@
 #include <filesystem>
 
 namespace bc {
-// Loads legacy 512-byte saves and checked images; errors never reset progress.
+// Loads checksummed images and legacy 512-byte saves, favoring completed progress.
+// Guest intermediate writes reach disk while the last committed image stays recoverable.
 class SaveStore {
  std::filesystem::path path_;
 public:

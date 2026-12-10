@@ -12,6 +12,7 @@
 #include <limits>
 #include <unordered_map>
 #include "rsp_scheduler.h"
+#include "pi_dma.h"
 #include "audio_dispatch.h"
 #include "save_store.h"
 #include "translucent_mode.h"
@@ -26,6 +27,13 @@
 #define __wrap_osSetThreadPri_recomp osSetThreadPri_recomp
 #define __wrap_osRecvMesg_recomp osRecvMesg_recomp
 #endif
+
+namespace {
+const bool trace_gameplay=std::getenv("BC_TRACE_GAMEPLAY")!=nullptr;
+const bool trace_guest_windows=std::getenv("BC_TRACE_GUEST_WINDOWS")!=nullptr;
+const bool trace_audio=std::getenv("BC_TRACE_AUDIO")!=nullptr;
+const bool trace_audio_state=std::getenv("BC_TRACE_AUDIO_STATE")!=nullptr;
+}
 
 std::vector<uint8_t> bc_rom;
 std::atomic<uint64_t> bc_vis{0},bc_gfx{0},bc_audio{0},bc_polls{0};
@@ -48,8 +56,7 @@ static std::mutex eep_mutex;
 static uint32_t dp_status=0;
 static int32_t pending_gfx=0;
 void bc_load_save() {
- try {eeprom=bc::SaveStore(bc_data_directory/"eeprom.bin").load();}
- catch(const std::exception& error){fprintf(stderr,"Save: %s\n",error.what());bc_fatal("save_load");}
+ eeprom=bc::SaveStore(bc_data_directory/"eeprom.bin").load();
 }
 [[noreturn]] void bc_fatal(const char* name,uint32_t address) {
  fprintf(stderr,"{\"event\":\"fatal\",\"symbol\":\"%s\",\"address\":\"0x%08X\",\"vi\":%llu,\"gfx\":%llu,\"audio\":%llu}\n",name,address,(unsigned long long)bc_vis.load(),(unsigned long long)bc_gfx.load(),(unsigned long long)bc_audio.load());
@@ -82,7 +89,7 @@ void bc_guest_translucent_mode(uint8_t* rdram,recomp_context* ctx,unsigned phase
  }else ctx->r15=S32(mapped->value);
 }
 void bc_guest_state(uint8_t* rdram) {
- if(!std::getenv("BC_TRACE_GAMEPLAY"))return;
+ if(!trace_gameplay)return;
  static uint64_t next=0;auto vi=bc_vis.load();if(vi<next)return;next=vi+15;
  fprintf(stderr,"{\"event\":\"guest_state\",\"vi\":%llu,\"level\":%d,\"state_hi\":%u,\"state_lo\":%u,\"paused\":%u,\"failed\":%u,\"complete\":%u,\"window\":%d,\"x\":%d,\"y\":%d,\"z\":%d,\"money\":%u,\"buildings_destroyed\":%u,\"rdus_found\":%u,\"camera_yaw\":%.3f,\"vehicle_heading\":%u,\"vehicle_type\":%u}\n",(unsigned long long)vi,MEM_W(0,S32(0x802E8BDC)),uint32_t(MEM_W(0,S32(0x80364A90))),uint32_t(MEM_W(0,S32(0x80364A94))),MEM_BU(0,S32(0x802E8BD0)),MEM_BU(0,S32(0x803643D6)),MEM_BU(0,S32(0x803643D7)),MEM_H(0,S32(0x8036BB18)),MEM_W(0,S32(0x803643E0)),MEM_W(0,S32(0x803643E4)),MEM_W(0,S32(0x803643E8)),uint32_t(MEM_W(0,S32(0x8036EA70))),MEM_BU(0,S32(0x8036EA78)),MEM_HU(0,S32(0x8036EA7C)),double(std::bit_cast<float>(uint32_t(MEM_W(0,S32(0x80364414))))),MEM_HU(0,S32(0x80370C70)),MEM_BU(0,S32(0x80364456)));
 }
@@ -93,7 +100,7 @@ void bc_original_fade_window(uint8_t* rdram,recomp_context* ctx,unsigned phase) 
  fprintf(stderr,"{\"event\":\"original_fade_window\",\"phase\":\"%s\",\"pending\":%u,\"saved\":%u,\"demand\":%u,\"frame\":%u,\"state_hi\":%u,\"state_lo\":%u,\"vi\":%llu}\n",phase==0?"begin":phase==1?"end":"restore",MEM_HU(0,S32(0x8036BB14)),MEM_HU(0,S32(0x8036C770)),uint16_t(ctx->r4),uint32_t(MEM_W(0,S32(0x80358060))),uint32_t(MEM_W(0,S32(0x80364A90))),uint32_t(MEM_W(0,S32(0x80364A94))),(unsigned long long)bc_vis.load());
 }
 void bc_guest_window_trace(uint8_t* rdram,recomp_context* ctx,bool draw) {
- if(!std::getenv("BC_TRACE_GUEST_WINDOWS"))return;
+ if(!trace_guest_windows)return;
  const uint16_t pending=MEM_HU(0,S32(0x8036BB14));
  if(draw&&!pending)return;
  fprintf(stderr,"{\"event\":\"guest_window\",\"draw\":%s,\"demand\":%u,\"pending\":%u,\"frame\":%u,\"state_hi\":%u,\"state_lo\":%u}\n",draw?"true":"false",uint16_t(ctx->r4),pending,uint32_t(MEM_W(0,S32(0x80358060))),uint32_t(MEM_W(0,S32(0x80364A90))),uint32_t(MEM_W(0,S32(0x80364A94))));
@@ -123,9 +130,10 @@ void bc_osPiRawReadIo(uint8_t* rdram,recomp_context* ctx) {
 }
 void bc_osPiStartDma(uint8_t* rdram,recomp_context* ctx) {
  const uint32_t device=ctx->r7, dest=MEM_W(0x10,ctx->r29), size=MEM_W(0x14,ctx->r29);
+ const uint32_t offset=dest&0x7FFFFF;
  const int32_t queue=MEM_W(0x18,ctx->r29);
- if(ctx->r6!=0 || device>bc_rom.size() || size>bc_rom.size()-device || (dest&0x7FFFFF)+size>0x800000) bc_fatal("dma_bounds",device);
- for(uint32_t i=0;i<size;i++) rdram[((dest&0x7FFFFF)+i)^3]=bc_rom[device+i];
+ if(ctx->r6!=0 || device>bc_rom.size() || size>bc_rom.size()-device || size>0x800000-offset) bc_fatal("dma_bounds",device);
+ bc::copy_pi_dma(rdram,offset,bc_rom.data()+device,size);
  ultramodern::enqueue_external_message_src(queue,0,false,ultramodern::EventMessageSource::Pi);ctx->r2=0;
 }
 void bc_osSpTaskLoad(uint8_t*,recomp_context*) {}
@@ -156,8 +164,12 @@ void bc_osAiSetNextBuffer(uint8_t* rdram,recomp_context* ctx) {
 }
 void bc_osEepromProbe(uint8_t*,recomp_context* ctx) {ctx->r2=1;}
 static void eep_rw(uint8_t* rdram,recomp_context* ctx,bool write,bool long_op) {
- std::lock_guard lock(eep_mutex); uint32_t offset=uint32_t(ctx->r5)*8,count=long_op?uint32_t(ctx->r7):8;
- if(offset>512 || count>512-offset) bc_fatal("eeprom_bounds",offset);
+ std::lock_guard lock(eep_mutex);
+ constexpr uint32_t block_bytes=8;
+ const uint32_t block=uint32_t(ctx->r5);
+ if(block>eeprom.size()/block_bytes) bc_fatal("eeprom_bounds",block);
+ const uint32_t offset=block*block_bytes,count=long_op?uint32_t(ctx->r7):block_bytes;
+ if(count>eeprom.size()-offset) bc_fatal("eeprom_bounds",offset);
  for(uint32_t i=0;i<count;i++) if(write)eeprom[offset+i]=MEM_BU(i,ctx->r6);else MEM_B(i,ctx->r6)=eeprom[offset+i];
  if(write){try{bc::SaveStore(bc_data_directory/"eeprom.bin").save(eeprom);}
   catch(const std::exception& error){fprintf(stderr,"Save: %s\n",error.what());bc_fatal("eeprom_write");}}
@@ -235,7 +247,6 @@ void __wrap_osRecvMesg_recomp(uint8_t* rdram,recomp_context* ctx){
  if(queue==0x80315440&&dest&&ctx->r2==0&&bc::request_pending_audio_after_vi(rdram,queue,uint32_t(MEM_W(0,guest_dest)))){
   fprintf(stderr,"{\"event\":\"audio_dispatch_request\",\"vi\":%llu,\"audio\":%llu}\n",(unsigned long long)bc_vis.load(),(unsigned long long)bc_audio.load());
  }
- static const bool trace_audio_state=std::getenv("BC_TRACE_AUDIO_STATE")!=nullptr;
  static uint64_t last_audio_state_vi=0;
  if(trace_audio_state&&queue==0x80315440&&ctx->r2==0){
   const auto vi=bc_vis.load();
@@ -249,7 +260,7 @@ void __wrap_osRecvMesg_recomp(uint8_t* rdram,recomp_context* ctx){
   }
  }
  static int count=0;if(queue==0x80315440&&dest&&count++<40){fprintf(stderr,"scheduler message=%08X\n",uint32_t(MEM_W(0,guest_dest)));fflush(stderr);}
- if(std::getenv("BC_TRACE_AUDIO")&&dest&&ctx->r2==0&&(queue==0x80315440||queue==0x80368238||queue==0x80368270)){
+ if(trace_audio&&dest&&ctx->r2==0&&(queue==0x80315440||queue==0x80368238||queue==0x80368270)){
   auto word=[&](uint32_t a){return uint32_t(MEM_W(0,S32(a)));};
   uint32_t cur=word(0x803156B4),head=word(0x803156A4);
   fprintf(stderr,"audio_trace q=%08X msg=%08X cur=%08X type=%u state=%u flags=%x head=%08X\n",queue,word(dest),cur,cur?word(cur+16):0,cur?word(cur+4):0,cur?word(cur+8):0,head);

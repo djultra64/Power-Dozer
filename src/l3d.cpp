@@ -19,6 +19,8 @@
 #include <set>
 
 namespace {
+const bool trace_input=std::getenv("BC_TRACE_INPUT")!=nullptr;
+const bool trace_wheels=std::getenv("BC_TRACE_WHEELS")!=nullptr;
 RT64::GBI l3d;
 bool initialized=false;
 RT64::GBI hud_gbi;
@@ -37,7 +39,7 @@ void atlas_glyph(RT64::State* state,RT64::DisplayList** dl) {
  if(!descriptor)return;
  auto mesh=bc::glyph_mesh(*descriptor);
  if(mesh.positions.empty())return;
- if(std::getenv("BC_TRACE_INPUT")){
+ if(trace_input){
   static std::set<uint16_t> seen;
   if(seen.insert(descriptor->sprite.index).second){fprintf(stderr,"{\"event\":\"atlas_glyph_rendered\",\"sprite\":\"%.*s\",\"x\":%d,\"y\":%d,\"size\":%d,\"triangles\":%zu}\n",int(bc::glyph_name(descriptor->sprite).size()),bc::glyph_name(descriptor->sprite).data(),descriptor->x,descriptor->y,descriptor->size,mesh.positions.size()/12);}
  }
@@ -82,7 +84,7 @@ void model_matrix(RT64::State* state,RT64::DisplayList** dl) {
  const auto part=skin->second.find((*dl)->w1&0x00FFFFFF);
  if(part==skin->second.end())return;
  pivot=part->second;
- if(std::getenv("BC_TRACE_WHEELS")){
+ if(trace_wheels){
   static std::set<std::pair<uint32_t,uint32_t>> seen;
   const auto model=rsp.segments[6]&0x7FFFFFFF;
   if(seen.size()<256 && seen.insert({model,(*dl)->w1}).second){

@@ -33,16 +33,14 @@ template<class F>int mutation(F&& call,const char* operation,int index=-1){
 }
 }
 void bc_initialize_pak(){
- std::lock_guard lock(mutex);try{
-  const auto path=bc_data_directory/"controller-pak.bin";
-  const bool fresh=!std::filesystem::exists(path)&&!std::filesystem::exists(std::filesystem::path(path).concat(".bak"));
-  auto candidate=store().load();
-  if(fresh&&bc::import_eeprom_player(candidate,bc::SaveStore(bc_data_directory/"eeprom.bin").load())){
-   store().save(candidate);fprintf(stderr,"{\"event\":\"legacy_progress_imported\",\"source\":\"eeprom\",\"slot\":0}\n");
-  }
-  session.emplace(std::move(candidate));
+ std::lock_guard lock(mutex);
+ const auto path=bc_data_directory/"controller-pak.bin";
+ const bool fresh=!std::filesystem::exists(path)&&!std::filesystem::exists(std::filesystem::path(path).concat(".bak"));
+ auto candidate=store().load();
+ if(fresh&&bc::import_eeprom_player(candidate,bc::SaveStore(bc_data_directory/"eeprom.bin").load())){
+  store().save(candidate);fprintf(stderr,"{\"event\":\"legacy_progress_imported\",\"source\":\"eeprom\",\"slot\":0}\n");
  }
- catch(const std::exception& error){fprintf(stderr,"Controller Pak: %s\n",error.what());bc_fatal("pak_load");}
+ session.emplace(std::move(candidate));
 }
 extern "C" {
 void bc_osContGetQuery(uint8_t* rdram,recomp_context* ctx){

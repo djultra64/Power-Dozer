@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 spec=importlib.util.spec_from_file_location('package_linux',Path(__file__).resolve().parents[1]/'tools/package_linux.py')
 package=importlib.util.module_from_spec(spec);spec.loader.exec_module(package)
 class PackagePrivacy(unittest.TestCase):
@@ -29,6 +30,48 @@ class PackagePrivacy(unittest.TestCase):
         manifest={'files':{'LICENSE':{'bytes':len(data),'sha256':hashlib.sha256(data).hexdigest()}}}
         (source/'provenance.json').write_text(json.dumps(manifest))
         return source,root/'destination',manifest
+    def test_legacy_runtime_relocates_library_within_package_scratch(self):
+        with tempfile.TemporaryDirectory() as d:
+            work = Path(d)
+            brew = work / 'homebrew'
+            (brew / 'lib').mkdir(parents=True)
+            stage = work / 'stage'
+            stage.mkdir()
+            for name in ('libSDL2-2.0.so.0', 'libSDL3.so.0', 'libdbus-1.so.3'):
+                (brew / 'lib' / name).write_bytes(name.encode())
+            tetra = work / 'tetrisphere'
+            deps = tetra / '.local/deps'
+            dxc = deps / 'rt64/src/contrib/dxc/lib/x64'
+            dxc.mkdir(parents=True)
+            for name in ('libdxcompiler.so', 'libdxil.so'):
+                (dxc / name).write_bytes(name.encode())
+            controller = tetra / 'assets/controllers/gamecontrollerdb.txt'
+            license_file = tetra / 'licenses/controller-db/LICENSE'
+            for path in (controller, license_file):
+                path.parent.mkdir(parents=True)
+                path.write_bytes(path.name.encode())
+            provenance = {'files': {
+                path.name: {'bytes': path.stat().st_size, 'sha256': package.digest(path)}
+                for path in (controller, license_file)
+            }}
+            license_file.with_name('provenance.json').write_text(json.dumps(provenance))
+            with patch.object(package, 'HOMEBREW_ROOT', brew), \
+                 patch.object(package, 'verified_licenses'), \
+                 patch.object(package, 'portable_rpath') as relocate:
+                package.copy_tetrisphere_runtime(tetra, stage, work)
+            for name in package.LIBRARIES:
+                library = stage / 'lib' / name
+                self.assertEqual(library.read_bytes(), name.encode())
+                relocate.assert_any_call(library, work)
+
+    def test_runtime_archive_requires_exact_published_digest(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            archive = root / 'unverified.tar.gz'
+            archive.write_bytes(b'a replacement portable archive')
+            with self.assertRaisesRegex(ValueError, 'published SHA-256'):
+                package.copy_published_runtime(archive, root / 'stage')
+
     def test_verified_license_text_and_provenance_are_packaged(self):
         with tempfile.TemporaryDirectory() as d:
             source,target,_=self.fixture_licenses(Path(d))

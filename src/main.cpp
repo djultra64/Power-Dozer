@@ -14,6 +14,8 @@
 #include <thread>
 #include <cstdio>
 #include <cstring>
+#include <functional>
+#include <optional>
 #include <mutex>
 #include <json.hpp>
 #include <cmath>
@@ -81,8 +83,14 @@ static AudioFifo audio_fifo;
 static uint64_t audio_buffers=0,audio_frames=0,audio_empty_queues=0,audio_rejected=0;
 static uint32_t audio_hz=0,audio_max_queue=0;
 static int audio_peak=0;
-static std::string capture_path;
 static std::unique_ptr<WavCapture> capture;
+static std::atomic<bool> capture_failed{false};
+static void report_capture_error(const std::exception& error,const std::filesystem::path& path={}){
+ const auto utf8=path.u8string();
+ fprintf(stderr,"Audio capture: %s%s%s\n",reinterpret_cast<const char*>(utf8.c_str()),path.empty()?"":": ",error.what());
+ capture_failed=true;
+ capture.reset();
+}
 static std::atomic<int> output_volume{100};
 static std::atomic<bool> output_mute{false};
 static uint64_t audio_now(){return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();}
@@ -114,10 +122,10 @@ static void queue_audio(int16_t* samples,size_t count){
  audio_fifo.push(count*2);
  ++audio_buffers;audio_frames+=count/2;audio_max_queue=std::max(audio_max_queue,queued+uint32_t(count*2));
  for(auto sample:pcm)audio_peak=std::max(audio_peak,std::abs(int(sample)));
- if(!capture_path.empty()){
-  if(!capture)capture=std::make_unique<WavCapture>(capture_path,audio_hz);
+ if(capture)try{
+  capture->set_rate(audio_hz);
   capture->append(pcm);
- }
+ }catch(const std::exception& error){report_capture_error(error);}
  static bool logged_signal=false;if(!logged_signal){int peak=0;for(size_t i=0;i<count;i++)peak=std::max(peak,std::abs(int(samples[i])));if(peak){logged_signal=true;fprintf(stderr,"{\"event\":\"audio_signal\",\"peak\":%d,\"samples\":%zu}\n",peak,count);}}
  if(!has_audio){has_audio=true;fprintf(stderr,"{\"event\":\"audio_samples\",\"count\":%zu}\n",count);}
 }
@@ -126,12 +134,44 @@ static RspUcodeFunc* select_ucode(const OSTask* task){return task->t.type==M_AUD
 static void rsp_init(){recomp::rsp::constants_init();recomp::rsp::set_callbacks({select_ucode});}
 void bc_complete_audio();
 static bool run_rsp(uint8_t* rdram,const OSTask* task){auto n=++bc_audio;if(n<=3){fprintf(stderr,"audio rsp ucode=%08X type=%u\n",task->t.ucode,task->t.type);fflush(stderr);}bool ok=recomp::rsp::run_task(rdram,task);bc_complete_audio();return ok;}
+static bool capture_is_game_data(const std::filesystem::path& output,const std::filesystem::path& data){
+ namespace fs=std::filesystem;
+ const auto full_output=fs::weakly_canonical(fs::absolute(output));
+ const auto base=fs::weakly_canonical(data.empty()?fs::current_path():fs::absolute(data));
+ for(const auto* file:{"eeprom.bin","eeprom.bin.bak","controller-pak.bin","controller-pak.bin.bak",
+                       "settings.json","settings.json.bak","controls.json","controls.json.bak",
+                       "rom.z64","cache/rom.z64"}){
+  const auto reserved=std::filesystem::path(base/file).make_preferred();
+#ifdef _WIN32
+  if(CompareStringOrdinal(full_output.c_str(),-1,reserved.c_str(),-1,TRUE)==CSTR_EQUAL)return true;
+#else
+  if(full_output==reserved)return true;
+#endif
+ }
+ return false;
+}
+static void check_capture_target(const std::filesystem::path& path){
+ namespace fs=std::filesystem;
+ // A dangling link still occupies the output path.
+ if(fs::symlink_status(path).type()!=fs::file_type::not_found)
+  throw std::runtime_error("Capture target already exists");
+ const auto parent=path.has_parent_path()?path.parent_path():fs::path(".");
+ if(!fs::is_directory(parent))
+  throw std::runtime_error("Capture parent must be an existing directory");
+}
 static void count_vi(){++bc_vis;}
 static void error(const char* text){fprintf(stderr,"runtime: %s\n",text);bc_fatal("runtime_error");}
 static void load(uint8_t* ram,const std::vector<uint8_t>& bytes,uint32_t offset){if(bytes.size()>0x800000-offset)bc_fatal("load_bounds");for(size_t i=0;i<bytes.size();i++)ram[(offset+i)^3]=bytes[i];}
-int main(int argc,char** argv){
 #ifdef _WIN32
+static std::string cli_text(const wchar_t* value){
+ const auto utf8=std::filesystem::path(value).u8string();
+ return {utf8.begin(),utf8.end()};
+}
+int wmain(int argc,wchar_t** argv){
  SDL_SetMainReady();
+#else
+static std::string cli_text(const char* value){return value;}
+int main(int argc,char** argv){
 #endif
 #ifdef _WIN32
  // UCRT rejects a zero-sized line buffer; keep redirected diagnostics immediate.
@@ -139,49 +179,65 @@ int main(int argc,char** argv){
 #else
  setvbuf(stdout,nullptr,_IOLBF,0);
 #endif
- double seconds=0;std::string family="auto";bool save_settings=false,rom_dialog=true;std::filesystem::path rom_path,import_path;
- for(int i=1;i<argc;i++)if(std::string(argv[i])=="--help"){
-  printf("Power Dozer v0.84 — Blast Corps native beta\n--rom PATH (USA Rev 1 z64/v64/n64/ZIP) --seconds N (0: unlimited)\n--data-dir PATH (default: executable/data) --import-data OLD_DIRECTORY\n--no-rom-dialog (report missing/invalid ROM without opening a chooser)\n--scale N --wide --original-aspect --refresh 0|30|60|120\n--fullscreen --windowed --msaa 0|2|4|8 --presentation nearest|linear|pixel --texture linear|three_point\n--volume 0..100 --mute --no-mute --family auto|xbox|playstation|switch --save-settings --capture-audio FILE.wav\nKeyboard: arrows walk/steer, Z accelerate/confirm, X reverse/back, Enter pause/start, Shift stop/exit, I/J/K/L camera, Q/E horn\nAlt+Enter: toggle fullscreen\n");return 0;
- }
+ double seconds=0;std::string family="auto";bool save_settings=false,rom_dialog=true;std::filesystem::path rom_path,import_path,capture_path;
  try {
- bc_data_directory=bc::application_data_directory();
+ std::optional<std::filesystem::path> data_path;
+ std::vector<std::function<void(bc::Settings&)>> overrides;
+ auto set=[&]<typename T>(T bc::Settings::*member,T value){
+  overrides.emplace_back([member,value=std::move(value)](bc::Settings& target){target.*member=value;});
+ };
+ auto apply=[&](bc::Settings& target){for(const auto& override_setting:overrides)override_setting(target);};
+ auto number=[](const auto* value){auto text=cli_text(value);size_t end=0;double result=std::stod(text,&end);if(end!=text.size())throw std::invalid_argument("Invalid numeric option");return result;};
+ auto integer=[](const auto* value){auto text=cli_text(value);size_t end=0;int result=std::stoi(text,&end);if(end!=text.size())throw std::invalid_argument("Invalid integer option");return result;};
  for(int i=1;i<argc;i++){
-  auto option=std::string(argv[i]);
-  if(option=="--data-dir"||option=="--import-data"){
-   if(i+1>=argc)throw std::invalid_argument(option+" requires a path");
-   if(option=="--data-dir")bc_data_directory=argv[++i];else import_path=argv[++i];
+  auto option=cli_text(argv[i]);
+  auto argument=[&](){
+   if(i+1>=argc)throw std::invalid_argument(option+" requires a value");
+   return argv[++i];
+  };
+  if(option=="--help"){
+   printf("Power Dozer v0.85 — Blast Corps native beta\n--rom PATH (USA Rev 1 z64/v64/n64/ZIP) --seconds N (0: unlimited)\n--data-dir PATH (default: executable/data) --import-data OLD_DIRECTORY\n--no-rom-dialog (report missing/invalid ROM without opening a chooser)\n--scale N --wide --original-aspect --refresh 0|30|60|120\n--fullscreen --windowed --msaa 0|2|4|8 --presentation nearest|linear|pixel --texture linear|three_point\n--volume 0..100 --mute --no-mute --family auto|xbox|playstation|switch --save-settings --capture-audio FILE.wav\nKeyboard: arrows walk/steer, Z accelerate/confirm, X reverse/back, Enter pause/start, Shift stop/exit, I/J/K/L camera, Q/E horn\nAlt+Enter: toggle fullscreen\n");
+   return 0;
   }
- }
- if(!import_path.empty())bc::import_data(import_path,bc_data_directory);
- const auto persisted=bc::SettingsStore(bc_data_directory/"settings.json").load();
- bc::settings=persisted;
- auto number=[](const char* value){std::string text=value;size_t end=0;double result=std::stod(text,&end);if(end!=text.size())throw std::invalid_argument("Invalid numeric option");return result;};
- auto integer=[](const char* value){std::string text=value;size_t end=0;int result=std::stoi(text,&end);if(end!=text.size())throw std::invalid_argument("Invalid integer option");return result;};
- for(int i=1;i<argc;i++) {
-  std::string a=argv[i];
-  if(a=="--seconds"&&i+1<argc)seconds=number(argv[++i]);
-  else if(a=="--rom"&&i+1<argc)rom_path=argv[++i];
-  else if(a=="--no-rom-dialog")rom_dialog=false;
-  else if(a=="--import-data"&&i+1<argc)++i;
-  else if(a=="--data-dir"&&i+1<argc)bc_data_directory=argv[++i];
-  else if(a=="--scale"&&i+1<argc)bc::settings.scale=number(argv[++i]);
-  else if(a=="--mute")bc::settings.mute=true;
-  else if(a=="--no-mute")bc::settings.mute=false;
-  else if(a=="--wide")bc::settings.wide=true;
-  else if(a=="--original-aspect")bc::settings.wide=false;
-  else if(a=="--fullscreen")bc::settings.fullscreen=true;
-  else if(a=="--windowed")bc::settings.fullscreen=false;
-  else if(a=="--refresh"&&i+1<argc)bc::settings.refresh=integer(argv[++i]);
-  else if(a=="--msaa"&&i+1<argc)bc::settings.msaa=integer(argv[++i]);
-  else if(a=="--volume"&&i+1<argc)bc::settings.volume=integer(argv[++i]);
-  else if(a=="--presentation"&&i+1<argc)bc::settings.presentation=argv[++i];
-  else if(a=="--texture"&&i+1<argc)bc::settings.texture=argv[++i];
-  else if(a=="--family"&&i+1<argc)bc::settings.family=argv[++i];
-  else if(a=="--save-settings")save_settings=true;
-  else if(a=="--capture-audio"&&i+1<argc)capture_path=argv[++i];
-  else{fprintf(stderr,"Unknown option: %s\n",a.c_str());return 64;}
+  else if(option=="--seconds")seconds=number(argument());
+  else if(option=="--rom")rom_path=argument();
+  else if(option=="--no-rom-dialog")rom_dialog=false;
+  else if(option=="--import-data")import_path=argument();
+  else if(option=="--data-dir")data_path=argument();
+  else if(option=="--scale")set(&bc::Settings::scale,number(argument()));
+  else if(option=="--mute")set(&bc::Settings::mute,true);
+  else if(option=="--no-mute")set(&bc::Settings::mute,false);
+  else if(option=="--wide")set(&bc::Settings::wide,true);
+  else if(option=="--original-aspect")set(&bc::Settings::wide,false);
+  else if(option=="--fullscreen")set(&bc::Settings::fullscreen,true);
+  else if(option=="--windowed")set(&bc::Settings::fullscreen,false);
+  else if(option=="--refresh")set(&bc::Settings::refresh,integer(argument()));
+  else if(option=="--msaa")set(&bc::Settings::msaa,integer(argument()));
+  else if(option=="--volume")set(&bc::Settings::volume,integer(argument()));
+  else if(option=="--presentation")set(&bc::Settings::presentation,cli_text(argument()));
+  else if(option=="--texture")set(&bc::Settings::texture,cli_text(argument()));
+  else if(option=="--family")set(&bc::Settings::family,cli_text(argument()));
+  else if(option=="--save-settings")save_settings=true;
+  else if(option=="--capture-audio")capture_path=argument();
+  else{fprintf(stderr,"Unknown option: %s\n",option.c_str());return 64;}
  }
  if(!std::isfinite(seconds)||seconds<0)throw std::invalid_argument("Seconds must be finite and nonnegative");
+
+ // Validate option values before committing the import. Each override is independent.
+ bc::Settings defaults;
+ apply(defaults);
+ bc::validate(defaults);
+ bc_data_directory=data_path?*data_path:bc::application_data_directory();
+ if(!capture_path.empty()&&capture_is_game_data(capture_path,bc_data_directory))
+  throw std::invalid_argument("Audio capture cannot use a file reserved for game data");
+ if(!import_path.empty()){
+  if(!capture_path.empty())try{check_capture_target(capture_path);}
+  catch(const std::exception& error){report_capture_error(error,capture_path);return 74;}
+  bc::import_data(import_path,bc_data_directory);
+ }
+ const auto persisted=bc::SettingsStore(bc_data_directory/"settings.json").load();
+ bc::settings=persisted;
+ apply(bc::settings);
  bc::validate(bc::settings);
  bc::initialize_pc_options(save_settings?bc::settings:persisted,bc::settings.wide);
  bc::frontend_menu_configure(bc::settings.wide);
@@ -198,6 +254,8 @@ int main(int argc,char** argv){
   }
  }
  catch(const std::exception& error){fprintf(stderr,"ROM: %s\n",error.what());return 66;}
+ if(!capture_path.empty())try{capture=std::make_unique<WavCapture>(capture_path);}
+ catch(const std::exception& error){report_capture_error(error,capture_path);return 74;}
  if(save_settings)try{bc::SettingsStore(bc_data_directory/"settings.json").save(bc::settings);}
  catch(const std::exception& error){fprintf(stderr,"Settings: %s\n",error.what());return 64;}
  bc_rom=std::move(image.rom);
@@ -209,12 +267,29 @@ int main(int argc,char** argv){
  MEM_W(0,S32(0x80000300))=1;MEM_W(0,S32(0x80000308))=S32(0xB0000000);MEM_W(0,S32(0x80000318))=0x800000;
  // Boot loader mailboxes supplying compressed front-end ROM boundaries.
  MEM_W(0,S32(0x803FFFF8))=0x7E3AD0;MEM_W(0,S32(0x803FFFFC))=0x7F9BDD;
- bc_load_save();
- bc_initialize_pak();
+ auto load_startup_data=[&](auto&& load_data,const char* label,const char* description,const char* symbol,SDL_Window* parent=nullptr){
+  try{load_data();}
+  catch(const std::exception& error){
+   fprintf(stderr,"%s: %s\n",label,error.what());
+   if(rom_dialog&&seconds==0){
+    std::error_code path_error;
+    auto folder=std::filesystem::absolute(bc_data_directory,path_error);
+    if(path_error)folder=bc_data_directory;
+    const auto utf8=folder.u8string();
+    auto message=std::string("Power Dozer could not load ")+description+".\n\n"+error.what()+"\n\nData folder\n";
+    message.append(reinterpret_cast<const char*>(utf8.data()),utf8.size());
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,"Power Dozer — startup data error",message.c_str(),parent);
+   }
+   bc_fatal(symbol);
+  }
+ };
+ load_startup_data(bc_load_save,"Save","saved progress","save_load");
+ load_startup_data(bc_initialize_pak,"Controller Pak","the Controller Pak","pak_load");
  SDL_SetHint(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS,"0");
  if(SDL_Init(SDL_INIT_VIDEO|SDL_INIT_AUDIO|SDL_INIT_GAMECONTROLLER)!=0)bc_fatal(SDL_GetError());
- auto* window=SDL_CreateWindow("Power Dozer v0.84",SDL_WINDOWPOS_CENTERED,SDL_WINDOWPOS_CENTERED,bc_wide?1280:960,720,SDL_WINDOW_VULKAN|SDL_WINDOW_RESIZABLE);
- if(!window)bc_fatal(SDL_GetError());bc_input_init(family);
+ auto* window=SDL_CreateWindow("Power Dozer v0.85",SDL_WINDOWPOS_CENTERED,SDL_WINDOWPOS_CENTERED,bc_wide?1280:960,720,SDL_WINDOW_VULKAN|SDL_WINDOW_RESIZABLE);
+ if(!window)bc_fatal(SDL_GetError());
+ load_startup_data([&]{bc_input_init(family);},"Controls","control mappings","invalid_action_remap",window);
  if(bc::settings.fullscreen&&SDL_SetWindowFullscreen(window,SDL_WINDOW_FULLSCREEN_DESKTOP)!=0)fprintf(stderr,"Fullscreen: %s\n",SDL_GetError());
  ultramodern::renderer::GraphicsConfig graphics{};graphics.api_option=ultramodern::renderer::GraphicsApi::Vulkan;
  ultramodern::renderer::set_graphics_config(graphics);
@@ -231,7 +306,7 @@ int main(int argc,char** argv){
  fprintf(stderr,"{\"event\":\"native_entry\",\"entry\":\"0x802447C0\",\"scale\":%.1f,\"wide_requested\":%s,\"refresh_requested\":%d}\n",bc_scale,bc_wide?"true":"false",bc_refresh);fflush(stderr);
  std::thread guest([rdram]{ultramodern::set_entrypoint_thread();recomp_context ctx{};ctx.status_reg=0x2000FF01;ctx.r29=S32(0x801E6FF0);ctx.f_odd=&ctx.f0.u32h;recomp_entrypoint(rdram,&ctx);});guest.detach();
  auto start=std::chrono::steady_clock::now(),next=start;
- while(!exited){
+ while(!exited&&!capture_failed){
   int settings_width=0,settings_height=0;SDL_GetWindowSize(window,&settings_width,&settings_height);
   bc::pc_settings_resize(settings_width,settings_height);
   bc::frontend_menu_resize(settings_width,settings_height);
@@ -283,9 +358,13 @@ int main(int argc,char** argv){
  }
  fprintf(stderr,"{\"event\":\"probe_end\",\"vi\":%llu,\"gfx\":%llu,\"audio\":%llu,\"polls\":%llu}\n",(unsigned long long)bc_vis.load(),(unsigned long long)bc_gfx.load(),(unsigned long long)bc_audio.load(),(unsigned long long)bc_polls.load());fflush(stderr);
  {std::lock_guard lock(audio_mutex);
-  if(capture)capture->finish();capture.reset();capture_path.clear();
+  if(capture)try{
+   capture->set_rate(audio_hz);
+   capture->finish();
+  }catch(const std::exception& error){report_capture_error(error);}
+  capture.reset();
   fprintf(stderr,"{\"event\":\"audio_summary\",\"hz\":%u,\"buffers\":%llu,\"frames\":%llu,\"peak\":%d,\"empty_queue_observations\":%llu,\"rejected_buffers\":%llu,\"max_queue_bytes\":%u}\n",audio_hz,(unsigned long long)audio_buffers,(unsigned long long)audio_frames,audio_peak,(unsigned long long)audio_empty_queues,(unsigned long long)audio_rejected,audio_max_queue);fflush(stderr);
  }
  // Experimental probe: terminate all cooperative guest threads together.
- std::_Exit(bc_gfx>0?0:72);
+ std::_Exit(capture_failed?74:bc_gfx>0?0:72);
 }

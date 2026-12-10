@@ -8,6 +8,7 @@
 #include <mutex>
 #include <cstdlib>
 namespace {
+const bool trace_input=std::getenv("BC_TRACE_INPUT")!=nullptr;
 std::mutex input_mutex;
 bc::InputModel model;
 bc::InputFrame frame;
@@ -84,9 +85,7 @@ void bc_input_set_family(const std::string& family){std::lock_guard lock(input_m
 void bc_input_init(const std::string& family){
  std::lock_guard lock(input_mutex);if(pad){SDL_GameControllerClose(pad);pad=nullptr;}frame={};previous={};focus_keys.fill(false);capture.cancel();remap_result.reset();input_focused=true;
  auto mappings=bc_data_directory/"controls.json";
- try{
-  model=bc::ControlsStore(mappings).load();model.manual_family(parse_family(family));
- }catch(const std::exception& error){fprintf(stderr,"Controls: %s\n",error.what());bc_fatal("invalid_action_remap");}
+ model=bc::ControlsStore(mappings).load();model.manual_family(parse_family(family));
  auto* base=SDL_GetBasePath();
  if(base){auto database=std::filesystem::u8path(base)/"gamecontrollerdb.txt";SDL_free(base);const auto utf8=database.u8string();SDL_GameControllerAddMappingsFromFile(reinterpret_cast<const char*>(utf8.c_str()));}
  connect();
@@ -151,8 +150,8 @@ void bc_input_update(SDL_Window* window){
   const bool frontend_gate=bc::frontend_menu_gate_input(model,current);
   const bool settings_gate=bc::pc_settings_gate_input(model,current);
   frame=model.sample(current);if(capture.active()||settings_gate||frontend_gate)frame={};previous=current;log_device();
-  title="Power Dozer v0.84 | Confirm: "+model.prompt(bc::InputAction::Confirm).label+" | Back: "+model.prompt(bc::InputAction::Back).label+" | "+active_name()+" | Alt+Enter: Fullscreen";
-  if(std::getenv("BC_TRACE_INPUT")){
+  title="Power Dozer v0.85 | Confirm: "+model.prompt(bc::InputAction::Confirm).label+" | Back: "+model.prompt(bc::InputAction::Back).label+" | "+active_name()+" | Alt+Enter: Fullscreen";
+  if(trace_input){
    static bc::InputFrame before;
    if(frame.buttons!=before.buttons||frame.x!=before.x||frame.y!=before.y){fprintf(stderr,"{\"event\":\"input\",\"buttons\":%u,\"stick_x\":%.3f,\"stick_y\":%.3f}\n",frame.buttons,frame.x,frame.y);before=frame;}
   }

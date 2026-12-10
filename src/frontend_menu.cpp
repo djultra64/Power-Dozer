@@ -7,6 +7,7 @@
 #include <mutex>
 extern "C" void func_8026AF6C(uint8_t*,recomp_context*);
 namespace {
+const bool trace_frontend_menu=std::getenv("BC_TRACE_FRONTEND_MENU")!=nullptr;
 // Ordering: input -> frontend -> settings. Guest hooks take only frontend;
 // rendering takes none of these locks and receives value-owned snapshots.
 std::mutex mutex;
@@ -20,7 +21,7 @@ std::array<int,SDL_CONTROLLER_AXIS_MAX> axes{};
 int width=640,height=480;
 bool presentation_wide=false;
 bool owns(){return active&&menu.screen()!=bc::FrontendMenuScreen::Files;}
-void trace(const char* screen){if(std::getenv("BC_TRACE_FRONTEND_MENU"))fprintf(stderr,"{\"event\":\"frontend\",\"screen\":\"%s\"}\n",screen);}
+void trace(const char* screen){if(trace_frontend_menu)fprintf(stderr,"{\"event\":\"frontend\",\"screen\":\"%s\"}\n",screen);}
 void begin(){trace("main");active=true;menu.enter();action=bc::FrontendMenuAction::None;start_request=false;quit_requested=false;release_latch=true;axes.fill(0);}
 void settings_return(){
  if(active&&menu.screen()==bc::FrontendMenuScreen::Options&&bc::take_pc_settings_exit(bc::PcSettingsOrigin::MainMenu)==bc::PcSettingsExit::MainMenu){menu.return_main();trace("main-options-return");release_latch=true;axes.fill(0);}

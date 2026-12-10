@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <optional>
 namespace {
+const bool trace_input=std::getenv("BC_TRACE_INPUT")!=nullptr;
 struct Annotation {
  uint32_t frame;size_t index;int x,y,size,alpha;bc::ControllerFamily family;
  std::vector<bc::InputPrompt> prompts;
@@ -100,7 +101,7 @@ extern "C" void bc_game_prompt_text(uint8_t* rdram,recomp_context* ctx){
    if(std::isfinite(width)&&width>0)MEM_W(0x1C,S32(stack))=std::bit_cast<uint32_t>(width*(1+float(length-1)*.6f)/(1+float(replacement->size()-1)*.6f));
   }
   annotate(rdram,ctx,index,view,*replacement);
-  if(std::getenv("BC_TRACE_INPUT")){
+  if(trace_input){
    static std::array<std::string,bc::original_game_prompts.size()> last;
    if(last[index]!=*replacement){
     auto event=nlohmann::json{{"event","game_action_prompt"},{"original",original.text},{"text",*replacement},{"address",pointer}}.dump();
@@ -129,7 +130,7 @@ extern "C" void bc_game_prompt_flush(uint8_t* rdram,uint32_t reference,uint32_t 
   auto commands=bc::glyph_commands(draws);
   if(commands.empty()||commands.size()*8+256>end-pointer)continue;
   for(auto command:commands){MEM_W(0,S32(pointer))=command[0];MEM_W(4,S32(pointer))=command[1];pointer+=8;}
-  if(std::getenv("BC_TRACE_INPUT")){
+  if(trace_input){
    static std::array<std::string,bc::original_game_prompts.size()> last;
    std::vector<std::string> labels,sprites;for(auto& prompt:site.prompts)labels.push_back(prompt.label);
    for(auto& draw:draws)sprites.emplace_back(bc::glyph_name(draw.sprite));

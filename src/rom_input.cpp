@@ -4,7 +4,6 @@
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <cctype>
 #include <fstream>
 #include <cstdio>
 #include <stdexcept>
@@ -44,7 +43,15 @@ std::vector<uint8_t> normalize_rom(std::vector<uint8_t> bytes){
  return bytes;
 }
 namespace {
-std::string extension(const std::string& path){auto ext=std::filesystem::path(path).extension().string();for(auto& c:ext)c=char(std::tolower(static_cast<unsigned char>(c)));return ext;}
+std::u8string extension(const std::filesystem::path& path){
+ auto ext=path.extension().u8string();
+ for(auto& c:ext)if(c>=u8'A'&&c<=u8'Z')c=char8_t(c-u8'A'+u8'a');
+ return ext;
+}
+std::string path_text(const std::filesystem::path& path){
+ const auto utf8=path.u8string();
+ return {utf8.begin(),utf8.end()};
+}
 struct ZipReader {mz_zip_archive archive{};~ZipReader(){mz_zip_reader_end(&archive);}};
 std::vector<uint8_t> read_zip(const std::vector<uint8_t>& bytes){
  ZipReader reader;auto* archive=&reader.archive;
@@ -55,7 +62,7 @@ std::vector<uint8_t> read_zip(const std::vector<uint8_t>& bytes){
  for(mz_uint i=0;i<count;++i){
   mz_zip_archive_file_stat info{};if(!mz_zip_reader_file_stat(archive,i,&info))throw std::runtime_error("Invalid ZIP directory");
   if(info.m_is_directory)continue;
-  auto ext=extension(info.m_filename);if(ext!=".z64"&&ext!=".v64"&&ext!=".n64")continue;
+  auto ext=extension(info.m_filename);if(ext!=u8".z64"&&ext!=u8".v64"&&ext!=u8".n64")continue;
   if(selected>=0)throw std::runtime_error("ZIP must contain exactly one N64 ROM");
   if(info.m_is_encrypted||!info.m_is_supported)throw std::runtime_error("Encrypted or unsupported ZIP ROM");
   if(info.m_uncomp_size!=rom_size)throw std::runtime_error("ZIP ROM must expand to exactly 8 MiB");
@@ -82,12 +89,12 @@ std::vector<uint8_t> overlay(std::span<const uint8_t> member,size_t size){
 }
 std::vector<uint8_t> read_rom_input(const std::filesystem::path& path){
  std::error_code error;auto size=std::filesystem::file_size(path,error);
- if(error)throw std::runtime_error("Cannot read ROM: "+path.string());
+ if(error)throw std::runtime_error("Cannot read ROM: "+path_text(path));
  if(size>32*1024*1024)throw std::runtime_error("ROM input exceeds 32 MiB limit");
- std::ifstream input(path,std::ios::binary);if(!input)throw std::runtime_error("Cannot open ROM: "+path.string());
+ std::ifstream input(path,std::ios::binary);if(!input)throw std::runtime_error("Cannot open ROM: "+path_text(path));
  std::vector<uint8_t> bytes(size);input.read(reinterpret_cast<char*>(bytes.data()),std::streamsize(size));
  if(input.gcount()!=std::streamsize(size))throw std::runtime_error("Incomplete ROM read");
- if(extension(path.string())==".zip"||(bytes.size()>=4&&bytes[0]=='P'&&bytes[1]=='K'))return read_zip(bytes);
+ if(extension(path)==u8".zip"||(bytes.size()>=4&&bytes[0]=='P'&&bytes[1]=='K'))return read_zip(bytes);
  return normalize_rom(std::move(bytes));
 }
 void validate_rom(std::span<const uint8_t> bytes){

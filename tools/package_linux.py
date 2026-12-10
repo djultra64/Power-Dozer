@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Create an audited Power Dozer v0.84 Linux archive without certifying release readiness."""
+"""Create an audited Power Dozer Linux archive without certifying release readiness."""
 import argparse
 import gzip
 import hashlib
 import io
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
@@ -14,10 +15,14 @@ import tempfile
 
 ROOT=Path(__file__).resolve().parents[1]
 PRODUCT='Power Dozer'
-VERSION='0.84'
-PACKAGE_ROOT='power-dozer-v0.84-linux-x86_64'
+VERSION='0.85'
+PACKAGE_ROOT=f'power-dozer-v{VERSION}-linux-x86_64'
+PUBLISHED_RUNTIME='power-dozer-v0.84-linux-x86_64'
+PUBLISHED_RUNTIME_SHA256='56b342f4209544634d7f8debffd3f6bc5d79afcd8e196726436cf46d80f8d5f6'
+PUBLISHED_RUNTIME_URL=f'https://github.com/djultra64/Power-Dozer/releases/download/v0.84/{PUBLISHED_RUNTIME}.tar.gz'
 EXECUTABLE='power-dozer'
 LAUNCHER='Run Power Dozer.sh'
+HOMEBREW_ROOT=Path('/home/linuxbrew/.linuxbrew')
 
 LIBRARIES={'libSDL2-2.0.so.0','libSDL3.so.0','libdbus-1.so.3','libdxcompiler.so','libdxil.so'}
 TOP={EXECUTABLE,LAUNCHER,'blastcorps','Run Blast Corps.sh','README.txt','BUILD.json','gamecontrollerdb.txt'}
@@ -104,8 +109,8 @@ def launcher_text():
             'export LD_LIBRARY_PATH="$package_dir/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"\n'
             'exec "$package_dir/power-dozer" "$@"\n')
 
-def runtime_readme():
-    return """Power Dozer v0.84 — experimental Linux beta.
+def runtime_readme(requirements):
+    return f"""Power Dozer v{VERSION} — experimental Linux beta.
 Extract the complete archive into a writable directory, then run:
   ./"Run Power Dozer.sh"
 Or select your own ROM explicitly:
@@ -119,7 +124,9 @@ Use --data-dir PATH to select another writable directory. To import prior progre
 Close the previous installation first. The destination must be new or empty;
 import copies progress/preferences/remaps and leaves the source unchanged.
 Provide your own ROM separately. Keep the bundled lib and licenses directories.
-Linux x86-64, SSSE3/SSE4.1, glibc >= 2.38, GLIBCXX_3.4.31, libz.so.1,
+Linux x86-64, SSSE3/SSE4.1, glibc >= {requirements['GLIBC']},
+libstdc++ with GLIBCXX_{requirements['GLIBCXX']} and CXXABI_{requirements['CXXABI']},
+libz.so.1,
 Vulkan drivers, X11/XWayland and a desktop file chooser are required.
 Default keyboard: arrows move, Z primary/confirm, X secondary/back, Enter Start,
 Shift brake/exit, I/J/K/L camera, Q/E horn. Alt+Enter toggles fullscreen.
@@ -148,35 +155,89 @@ Third-party notices and their recorded provenance are in licenses.
 Project and dependency acknowledgments are in licenses/Power-Dozer/CREDITS.md.
 """
 
+def copy_published_runtime(path,stage):
+    data=path.read_bytes()
+    if hashlib.sha256(data).hexdigest()!=PUBLISHED_RUNTIME_SHA256:
+        raise ValueError('Runtime archive does not match the published SHA-256')
+    inventory={}
+    with tarfile.open(fileobj=io.BytesIO(data),mode='r:gz') as archive:
+        manifest=json.load(archive.extractfile(f'{PUBLISHED_RUNTIME}/BUILD.json'))
+        for member in archive:
+            relative=checked_relative(member.name)
+            if relative.parts[0]!=PUBLISHED_RUNTIME or len(relative.parts)<2 or not member.isfile():
+                raise ValueError('Unexpected runtime archive member: '+member.name)
+            name=PurePosixPath(*relative.parts[1:]).as_posix()
+            if relative.parts[1] not in ('lib','licenses') and name!='gamecontrollerdb.txt':
+                continue
+            if name.startswith('licenses/Power-Dozer/'):
+                continue
+            payload=archive.extractfile(member).read()
+            if name in inventory or hashlib.sha256(payload).hexdigest()!=manifest['files'].get(name):
+                raise ValueError('Runtime file provenance mismatch: '+name)
+            target=stage/name
+            target.parent.mkdir(parents=True,exist_ok=True)
+            target.write_bytes(payload)
+            inventory[name]=manifest['files'][name]
+    return manifest['controller_database'], {
+        'url':PUBLISHED_RUNTIME_URL,'archive_sha256':PUBLISHED_RUNTIME_SHA256,
+        'commit':manifest['commit'],'files':inventory,
+    }
+
+def copy_tetrisphere_runtime(tetra,stage,work):
+    deps=tetra/'.local/deps'
+    (stage/'lib').mkdir();(stage/'licenses').mkdir()
+    sources={name:HOMEBREW_ROOT/'lib'/name for name in ('libSDL2-2.0.so.0','libSDL3.so.0','libdbus-1.so.3')}
+    sources.update({name:deps/'rt64/src/contrib/dxc/lib/x64'/name for name in ('libdxcompiler.so','libdxil.so')})
+    for name,source in sources.items():
+        shutil.copyfile(source,stage/'lib'/name);portable_rpath(stage/'lib'/name,work)
+    vendors={name:deps/name for name in ('N64Recomp','N64ModernRuntime','rt64')}
+    for name in ('sdl2-compat','sdl3','dbus'):
+        vendors[name]=(HOMEBREW_ROOT/'opt'/name).resolve()
+    for vendor,base in vendors.items():
+        copy_vendor_notices(base,stage/'licenses'/vendor)
+    # Homebrew's DBus notice points to texts omitted from its installed
+    # bottle. Include the exact upstream version with verified provenance.
+    verified_licenses(ROOT/'licenses/dbus',stage/'licenses/dbus')
+    for vendor in ('dxc','embedded'):
+        verified_licenses(ROOT/'licenses'/vendor,stage/'licenses'/vendor,inputs_root=deps)
+    controller=tetra/'assets/controllers/gamecontrollerdb.txt'
+    provenance=json.loads((tetra/'licenses/controller-db/provenance.json').read_text())
+    for name,source in {'gamecontrollerdb.txt':controller,'LICENSE':tetra/'licenses/controller-db/LICENSE'}.items():
+        entry=provenance['files'][name]
+        if source.stat().st_size!=entry['bytes'] or digest(source)!=entry['sha256']:raise ValueError('Controller database provenance mismatch: '+name)
+    shutil.copyfile(controller,stage/'gamecontrollerdb.txt')
+    shutil.copytree(tetra/'licenses/controller-db',stage/'licenses/controller-db')
+    return provenance
+
+def runtime_requirements(stage):
+    files=[stage/EXECUTABLE,*(stage/'lib'/name for name in sorted(LIBRARIES))]
+    env=dict(os.environ,LC_ALL='C')
+    dynamic=subprocess.check_output(['readelf','-d',str(files[0])],text=True,env=env)
+    if re.findall(r'\((?:RPATH|RUNPATH)\).*?\[(.*?)\]',dynamic)!=['$ORIGIN/lib']:
+        raise ValueError('Installed executable must have a portable $ORIGIN/lib runpath')
+    if f'{PRODUCT} v{VERSION}'.encode() not in files[0].read_bytes():
+        raise ValueError(f'Installed executable is missing the {PRODUCT} v{VERSION} build identity')
+    versions=subprocess.check_output(['readelf','--version-info',*map(str,files)],text=True,env=env)
+    needed='\n'.join(part.split('\nFile:',1)[0] for part in versions.split('Version needs section')[1:])
+    requirements={}
+    for library in ('GLIBC','GLIBCXX','CXXABI'):
+        matches=re.findall(r'\bName: '+library+r'_(\d+(?:\.\d+)+)\b',needed)
+        requirements[library]=max(matches,key=lambda version:tuple(map(int,version.split('.'))))
+    return requirements
+
 def build(args):
-    output=args.output.resolve();output.parent.mkdir(parents=True,exist_ok=True)
-    tetra=args.tetrisphere.resolve();deps=tetra/'.local/deps'
+    output=args.output.resolve()
+    output.parent.mkdir(parents=True,exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='power-dozer-package-',dir=output.parent) as scratch:
         work=Path(scratch);stage=work/PACKAGE_ROOT;stage.mkdir()
+        runtime_archive=getattr(args,'runtime_archive',None)
+        if runtime_archive:
+            provenance,runtime_source=copy_published_runtime(runtime_archive,stage)
+        else:
+            provenance=copy_tetrisphere_runtime(args.tetrisphere.resolve(),stage,work)
         subprocess.run(['cmake','--install',str(args.build.resolve()),'--prefix',str(stage),'--strip'],check=True)
         (stage/'blastcorps-prototype').rename(stage/EXECUTABLE)
-        (stage/'lib').mkdir();(stage/'licenses').mkdir()
-        sources={name:Path('/home/linuxbrew/.linuxbrew/lib')/name for name in ('libSDL2-2.0.so.0','libSDL3.so.0','libdbus-1.so.3')}
-        sources.update({name:deps/'rt64/src/contrib/dxc/lib/x64'/name for name in ('libdxcompiler.so','libdxil.so')})
-        for name,source in sources.items():
-            shutil.copyfile(source,stage/'lib'/name);portable_rpath(stage/'lib'/name,work)
-        vendors={name:deps/name for name in ('N64Recomp','N64ModernRuntime','rt64')}
-        for name in ('sdl2-compat','sdl3','dbus'):
-            vendors[name]=(Path('/home/linuxbrew/.linuxbrew/opt')/name).resolve()
-        for vendor,base in vendors.items():
-            copy_vendor_notices(base,stage/'licenses'/vendor)
-        # Homebrew's DBus notice points to texts omitted from its installed
-        # bottle. Include the exact upstream version with verified provenance.
-        verified_licenses(ROOT/'licenses/dbus',stage/'licenses/dbus')
-        for vendor in ('dxc','embedded'):
-            verified_licenses(ROOT/'licenses'/vendor,stage/'licenses'/vendor,inputs_root=deps)
-        controller=tetra/'assets/controllers/gamecontrollerdb.txt'
-        provenance=json.loads((tetra/'licenses/controller-db/provenance.json').read_text())
-        for name,source in {'gamecontrollerdb.txt':controller,'LICENSE':tetra/'licenses/controller-db/LICENSE'}.items():
-            entry=provenance['files'][name]
-            if source.stat().st_size!=entry['bytes'] or digest(source)!=entry['sha256']:raise ValueError('Controller database provenance mismatch: '+name)
-        shutil.copyfile(controller,stage/'gamecontrollerdb.txt')
-        shutil.copytree(tetra/'licenses/controller-db',stage/'licenses/controller-db')
+        requirements=runtime_requirements(stage)
         own_notices=stage/'licenses/Power-Dozer';own_notices.mkdir()
         for name in ('LICENSE','NOTICE','CREDITS.md'):
             source=ROOT/name
@@ -185,8 +246,11 @@ def build(args):
         license_count=sum(1 for path in (stage/'licenses').rglob('*') if path.is_file() and path.suffix.lower()!='.json')
         launcher=stage/LAUNCHER
         launcher.write_text(launcher_text());launcher.chmod(0o755)
-        (stage/'README.txt').write_text(runtime_readme())
+        (stage/'README.txt').write_text(runtime_readme(requirements))
         manifest={'schema':1,'product':PRODUCT,'version':VERSION,'release_tag':'v'+VERSION,'ready_for_release':False,'license_review_complete':False,'platform':'linux-x86_64','commit':subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip(),'worktree_dirty':bool(subprocess.check_output(['git','status','--porcelain'],cwd=ROOT,text=True)),'dependencies':json.loads((ROOT/'config/dependencies.json').read_text()),'controller_database':provenance,'license_files':license_count,'files':audit(stage)}
+        manifest['runtime_symbol_requirements']=requirements
+        if runtime_archive:
+            manifest['bundled_runtime']=runtime_source
         (stage/'BUILD.json').write_text(json.dumps(manifest,indent=2,sort_keys=True)+'\n');audit(stage)
         with output.open('wb') as raw,gzip.GzipFile(fileobj=raw,mode='wb',mtime=0,filename='') as zipped,tarfile.open(fileobj=zipped,mode='w') as archive:
             for path in sorted(stage.rglob('*')):
@@ -196,4 +260,10 @@ def build(args):
         print(json.dumps({'archive':str(output),'sha256':digest(output),'members':len(manifest['files'])+1,'ready_for_release':False}))
 
 if __name__=='__main__':
-    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--build',type=Path,default=ROOT/'build');parser.add_argument('--tetrisphere',type=Path,required=True);parser.add_argument('--output',type=Path,required=True);build(parser.parse_args())
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--build',type=Path,default=ROOT/'build')
+    runtime=parser.add_mutually_exclusive_group(required=True)
+    runtime.add_argument('--tetrisphere',type=Path,help='Use the Tetrisphere SDK and Homebrew libraries')
+    runtime.add_argument('--runtime-archive',type=Path,help='Reuse the runtime and licenses from the official v0.84 Linux portable archive')
+    parser.add_argument('--output',type=Path,required=True)
+    build(parser.parse_args())

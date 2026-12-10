@@ -1,3 +1,6 @@
+> [!IMPORTANT]
+> **Power Dozer is archived.** Please use [SlaveOfIDO/blastcorps-recomp](https://github.com/SlaveOfIDO/blastcorps-recomp) to play Blast Corps on PC. Thank you all for playing!
+
 <p align="center">
   <img src="assets/branding/power-dozer-cover.png" alt="Power Dozer cover artwork" width="820">
 </p>
@@ -6,7 +9,7 @@
 
 # Power Dozer
 
-**v0.84 — native Blast Corps beta candidate; Linux x86-64 and source preparation.**
+**Power Dozer v0.85 is the final release of this native Blast Corps beta.**
 Static recompilation of Blast Corps USA Rev 1 with N64Recomp,
 N64ModernRuntime and RT64. The project is not affiliated with Rare or Nintendo.
 
@@ -16,23 +19,22 @@ N64ModernRuntime and RT64. The project is not affiliated with Rare or Nintendo.
 
 ## Download and play
 
-Check the available archives and their SHA-256 checksums in
-[Releases](https://github.com/djultra64/Power-Dozer/releases). Extract the runtime
-archive into a writable folder:
+The [final v0.85 release](https://github.com/djultra64/Power-Dozer/releases/tag/v0.85) includes these downloads and their SHA-256 checksums.
 
-- Linux: `power-dozer-v0.84-linux-x86_64.tar.gz`; run `Run Power Dozer.sh`.
-- Source: v0.84 host code and pinned dependencies; see the build recipe below.
-- Windows: `power-dozer-v0.84-windows-x86_64.zip`; run `Run Power Dozer.cmd`.
+- **Linux** — Install the v0.85 game with `power-dozer-v0.85-linux-x86_64.run`, or extract the portable `power-dozer-v0.85-linux-x86_64.tar.gz`.
+- **Windows** — Run `power-dozer-v0.85-windows-x86_64-setup.exe`. The v0.85 installer contains the previously published v0.84 game.
+- **Source** — `power-dozer-v0.85-source.tar.gz` includes the host source and pinned dependencies.
+
+Both installers add a Power Dozer menu entry for the current user. The [installation guide](docs/install.md) lists commands and save locations.
 
 v0.84 adds a main menu before the original file selector: **Start Game**,
 **PC Options** and **Close Game**, over the game's actual animated background
 and scrolling ticker. Main keeps the original logo; pregame Settings conceals
 it and retains Display, Graphics, Audio and all fourteen Controls actions above
 the ticker. Resizing follows the active startup aspect, including letterboxing.
-This candidate also repairs the initialized vehicle-shadow border and full-width
+v0.84 also repaired the initialized vehicle-shadow border and full-width
 ticker medal sprites. The earlier settings, audio and wheel fixes remain included.
-See [native scope and limits](docs/qa/main-menu-2026-10-11.md). Final archive audits
-and merged checks precede publication; check Releases for actual availability.
+See [native scope and limits](docs/qa/main-menu-2026-10-11.md).
 
 On first launch, select your own **Blast Corps USA Rev 1** ROM.
 z64/v64/n64 and ZIP files containing a single valid ROM are supported. The ROM is not included.

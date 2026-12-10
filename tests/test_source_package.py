@@ -23,13 +23,13 @@ class SourcePrivacy(unittest.TestCase):
             inventory=module.host_inventory(root)
             self.assertEqual(set(inventory),set(files)-{'docs/qa/private-checkpoint.md','docs/evidence/capture.md','.local/rom.z64','build/main.cpp'})
             output=root/'source.tar.gz'
-            module.write_archive(output,[(root,inventory,'host')],{'product':'Power Dozer','version':'0.84','ready_for_release':False})
+            module.write_archive(output,[(root,inventory,'host')],{'product':'Power Dozer','version':'0.85','ready_for_release':False})
             with tarfile.open(output) as archive:
-                self.assertTrue(all(name.startswith('power-dozer-v0.84-source/') for name in archive.getnames()))
-                manifest=json.load(archive.extractfile('power-dozer-v0.84-source/SOURCES.json'))
+                self.assertTrue(all(name.startswith('power-dozer-v0.85-source/') for name in archive.getnames()))
+                manifest=json.load(archive.extractfile('power-dozer-v0.85-source/SOURCES.json'))
                 self.assertFalse(manifest['ready_for_release'])
                 for name,entry in inventory.items():
-                    data=archive.extractfile('power-dozer-v0.84-source/host/'+name).read()
+                    data=archive.extractfile('power-dozer-v0.85-source/host/'+name).read()
                     self.assertEqual(hashlib.sha256(data).hexdigest(),entry['sha256'])
     def test_host_export_keeps_required_cmake_and_shader_sources_without_private_outputs(self):
         with tempfile.TemporaryDirectory() as d:
@@ -55,6 +55,19 @@ class SourcePrivacy(unittest.TestCase):
                 self.assertEqual(archive.extractfile(shader).read(),public['shaders/pc_settings.hlsl'].encode())
                 self.assertFalse(any(name.endswith('.spv') for name in archive.getnames()))
                 self.assertFalse(any('/generated/' in name for name in archive.getnames()))
+
+    def test_host_export_keeps_only_exact_installer_branding_and_script(self):
+        root = Path(__file__).resolve().parents[1]
+        icon = 'assets/branding/power-dozer-official-icon.png'
+        inventory = module.host_inventory(root)
+        self.assertEqual({name for name in inventory if name.startswith('assets/')}, {icon})
+        self.assertIn('tools/windows-installer.nsi', inventory)
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / icon
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b'\x89PNG\r\n\x1a\nprivate image')
+            with self.assertRaisesRegex(ValueError, 'icon digest'):
+                module.inventory_files(Path(d), [icon])
 
     def test_host_export_requires_license_and_scope_notice(self):
         with tempfile.TemporaryDirectory() as d:

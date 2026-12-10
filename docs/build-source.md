@@ -59,6 +59,39 @@ by itself certify delivery of complete GPL corresponding source.
 `clean_rebuild_verified` and `ready_for_release` remain false.
 
 
+## Package the v0.85 Linux candidate
+
+Build the v0.85 checkout using the SDK recipe above and your own ROM. Run
+packaging from the checkout that produced the executable and use the same
+environment that built it so CMake can install and strip the binary.
+The local official v0.84 Linux portable archive is available from the
+[v0.84 release](https://github.com/djultra64/Power-Dozer/releases/tag/v0.84).
+The packager verifies it against the published SHA-256
+`56b342f4209544634d7f8debffd3f6bc5d79afcd8e196726436cf46d80f8d5f6`.
+
+From the checkout root, with the rebuild in `build` and the downloaded v0.84
+archive in the current directory, run:
+
+```bash
+python3 tools/package_linux.py --build build \
+  --runtime-archive power-dozer-v0.84-linux-x86_64.tar.gz \
+  --output dist/power-dozer-v0.85-linux-x86_64.tar.gz
+python3 tools/package_linux_installer.py dist/power-dozer-v0.85-linux-x86_64.tar.gz \
+  --output-dir dist
+```
+
+When building in the Freedesktop 25.08 SDK, run those commands inside
+`flatpak run --filesystem="$PWD" --command=bash org.freedesktop.Sdk//25.08`
+from the same checkout. The resulting game runs as a native Linux executable.
+
+The packager installs the stripped v0.85 executable with `$ORIGIN/lib` and
+copies the v0.84 libraries, dependency notices and controller database.
+`BUILD.json` records the packaging checkout commit and dirty status, hashes
+of all payload files, the reused archive URL and hashes, and the ELF symbol
+requirements for the packaged files. The SHA-256 sidecars accompany both
+artifacts. The previous packaging recipe remains available through
+`--tetrisphere /path/to/checkout` for builds using its Homebrew stack.
+
 ## Native Windows build
 
 `tools/build_windows.ps1` configures a native x64 build with Visual Studio 2022,

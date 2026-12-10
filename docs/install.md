@@ -1,9 +1,51 @@
-# Install Power Dozer v0.84
+# Install Power Dozer
 
 Download the Linux or Windows package and its SHA-256 file from
 [the v0.84 release](https://github.com/djultra64/Power-Dozer/releases/tag/v0.84).
 
-## Linux
+## v0.85 per-user installer candidates
+
+The v0.85 installers are pending publication. The published v0.84 portable
+downloads are described below. Both installers can work offline with the
+prerequisites already installed. Close the game before installing or removing it.
+
+### Linux installer
+
+Verify the installer against its SHA-256 file, then run it as your desktop user.
+
+```bash
+sha256sum -c power-dozer-v0.85-linux-x86_64.run.sha256
+bash power-dozer-v0.85-linux-x86_64.run --install
+```
+
+Start **Power Dozer** from the desktop applications menu. The v0.85 game goes
+in `$XDG_DATA_HOME/power-dozer/app`, with saves and settings in
+`$XDG_DATA_HOME/power-dozer/data`. The default data home is `~/.local/share`.
+Use `app/launch.sh` under that installation for command-line arguments.
+Run `bash power-dozer-v0.85-linux-x86_64.run --uninstall` or
+`app/uninstall.sh` to remove the game and menu entry. The data directory is
+preserved. To bring in portable progress, use `app/launch.sh --import-data
+'/path/to/portable/data'` before creating progress in the installed copy.
+
+### Windows installer
+
+Compare this SHA-256 to the value in the accompanying checksum file, then run
+Setup from File Explorer or PowerShell.
+
+```powershell
+Get-FileHash .\power-dozer-v0.85-windows-x86_64-setup.exe -Algorithm SHA256
+.\power-dozer-v0.85-windows-x86_64-setup.exe
+```
+
+Setup v0.85 initially installs the verified v0.84 game into
+`%LOCALAPPDATA%\Programs\Power Dozer`. Start **Power Dozer** from the Start
+menu. Uninstall from **Settings → Apps** or run `Uninstall.exe` in the
+installation directory. The `data` directory beside the executable is preserved.
+Windows 10 or later and the Windows runtime prerequisites below are required.
+
+## Published v0.84 portable packages
+
+### Linux
 
 Extract `power-dozer-v0.84-linux-x86_64.tar.gz` into a writable folder,
 keeping the `lib` and `licenses` folders:
@@ -15,7 +57,7 @@ cd power-dozer-v0.84-linux-x86_64
 ./'Run Power Dozer.sh'
 ```
 
-## Windows
+### Windows
 
 Use `power-dozer-v0.84-windows-x86_64.zip`
 and its SHA-256 file. Verify
@@ -44,8 +86,8 @@ z64/v64/n64 format or a ZIP containing a single valid ROM. Normalized SHA-1:
 ./'Run Power Dozer.sh' --rom '/path/Blast Corps USA Rev 1.zip'
 ```
 
-No ROM or progress is included. The installed ROM, EEPROM/Pak, preferences and
-remaps are stored in `data` beside the executable. `--data-dir` lets you choose
+No ROM or progress is included. For the portable archives and the Windows installer, the cached ROM, EEPROM/Pak,
+preferences and remaps live in `data` beside the executable. `--data-dir` lets you choose
 another writable folder. To keep progress from an earlier installation,
 close it and copy its data into a new or empty folder:
 
@@ -67,7 +109,8 @@ changing installations makes it easier to return to an earlier version.
 
 Requires Linux x86-64, SSSE3/SSE4.1, glibc 2.38 or later,
 `GLIBCXX_3.4.31`, zlib (`libz.so.1`), a Vulkan driver, an X11/XWayland desktop
-and a desktop file selector. Compatibility with other distributions
+and a desktop file selector. The v0.85 candidate also records required C++ ABI
+symbol versions in its `BUILD.json`. Compatibility with other distributions
 requires checking the package on them.
 
 Default keyboard controls: arrow keys to move, Z for primary action/confirm,
